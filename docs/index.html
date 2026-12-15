@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Burrow: a menu-bar OpenVPN client for macOS</title>
+<meta name="description" content="Burrow is a small macOS menu-bar OpenVPN client. Free for individuals, $25 per seat per year for businesses.">
+<style>
+:root{--ink:#16151d;--mute:#5d5b6b;--accent:#5b4bf5;--bg:#faf9ff;--card:#fff;--line:#e6e3f5}
+@media(prefers-color-scheme:dark){:root{--ink:#f1f0f8;--mute:#a9a6bd;--bg:#12111a;--card:#1b1a26;--line:#2c2a3d}}
+*{box-sizing:border-box}body{margin:0;font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:860px;margin:0 auto;padding:64px 24px}
+h1{font-size:44px;line-height:1.1;margin:0 0 12px}h2{margin:56px 0 16px}
+.lead{color:var(--mute);font-size:20px;max-width:620px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}
+.price{font-size:36px;font-weight:700}.price small{font-size:16px;font-weight:400;color:var(--mute)}
+ul{padding-left:20px;color:var(--mute)}
+.btn{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600;margin-top:8px}
+.btn.alt{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+a{color:var(--accent)}footer{margin-top:64px;color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>Burrow</h1>
+<p class="lead">A small, fast OpenVPN client that lives in your Mac's menu bar. One-time setup, password-free connect, live stats.</p>
+<a class="btn" href="https://github.com/github-deewhy/burrow/releases">Download</a>
+<a class="btn alt" href="https://github.com/github-deewhy/burrow">View source</a>
+
+<h2>Pricing</h2>
+<div class="cards">
+  <div class="card">
+    <h3>Individuals</h3>
+    <div class="price">Free</div>
+    <ul><li>Personal and hobby use</li><li>Students, researchers, educators</li><li>Charities and public bodies</li></ul>
+    <a class="btn alt" href="https://github.com/github-deewhy/burrow/releases">Download</a>
+  </div>
+  <div class="card">
+    <h3>Business</h3>
+    <div class="price">$25 <small>per seat / year</small></div>
+    <ul><li>Any for-profit or work use</li><li>5-seat minimum</li><li>Updates included</li></ul>
+    <a class="btn" href="STRIPE_PAYMENT_LINK_HERE">Buy a license</a>
+  </div>
+</div>
+
+<h2>Licensing FAQ</h2>
+<p><strong>Do I need a license to use it at work?</strong> Yes, if you use Burrow for a business or any for-profit purpose, including on a work computer.</p>
+<p><strong>What license is the code under?</strong> The <a href="https://polyformproject.org/licenses/noncommercial/1.0.0">PolyForm Noncommercial License 1.0.0</a>. The source is public.</p>
+<p><strong>Questions, invoices or custom terms?</strong> Open a <a href="https://github.com/github-deewhy/burrow/issues/new?template=licensing.yml">licensing request</a> on GitHub.</p>
+
+<footer>Burrow is not affiliated with OpenVPN Inc.</footer>
+</main>
+</body>
+</html>

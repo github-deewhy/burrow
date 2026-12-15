@@ -1,0 +1,216 @@
+#!/bin/bash
+# burrow-helper — privileged launcher for Burrow (installed to /Library/PrivilegedHelperTools).
+#
+# Trust model
+#  * install / uninstall run as root through ONE macOS admin prompt each.
+#  * start / stop / list / secure-self run through a narrow sudoers rule (no password) for the installing user only.
+#  * openvpn only ever runs from a root-owned snapshot, on root-owned copies of configs that passed validation
+#    (denylist of code-executing options). secure-self only ever reads the caller's own Burrow config store.
+#  * No caller-supplied openvpn flags are ever passed through.
+HELPER_VERSION=3
+
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+HELPER=/Library/PrivilegedHelperTools/burrow-helper
+DNS_UPDOWN=/Library/PrivilegedHelperTools/burrow-dns-updown   # path must not contain spaces (openvpn splits it)
+BASE="/Library/Application Support/Burrow"
+OPENVPN_CANDIDATES=(/opt/homebrew/sbin/openvpn /opt/homebrew/bin/openvpn /usr/local/sbin/openvpn /usr/local/bin/openvpn)
+
+# Options that can execute code, write files, load libraries or reconfigure management as root.
+# (script-security is allowed in configs: the launch line forces --script-security 2 after the config.)
+DENY="up down down-pre up-restart route-up route-pre-down tls-verify ipchange client-connect client-disconnect \
+learn-address auth-user-pass-verify plugin management management-hold management-query-passwords management-client \
+management-client-auth management-client-pf management-forget-disconnect management-log-cache management-signal \
+management-up-down management-external-key management-external-cert management-query-remote management-query-proxy \
+config daemon log log-append writepid cd chroot setcon engine dns-updown status status-version genkey \
+pkcs11-providers providers setenv inetd tmp-dir dev-node tls-export-cert ifconfig-pool-persist client-config-dir"
+# Options whose first argument is a file: must stay inside the config folder.
+FILEOPTS="ca cert key dh pkcs12 tls-auth tls-crypt tls-crypt-v2 crl-verify extra-certs secret askpass auth-user-pass http-proxy-user-pass"
+
+die() { echo "burrow-helper: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" -eq 0 ] || die "must run as root"; }
+valid_slug() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ ]] && [[ "$1" != *..* ]]; }
+valid_uid() { [[ "$1" =~ ^[0-9]{1,10}$ ]] && [ "$1" -ge 500 ]; }
+caller_uid() { [ -n "${SUDO_UID:-}" ] || die "run through sudo"; valid_uid "$SUDO_UID" || die "bad uid"; echo "$SUDO_UID"; }
+find_openvpn() { local o="$BASE/openvpn/bin/openvpn"; [ -x "$o" ] || die "openvpn snapshot missing; reinstall the helper"; echo "$o"; }
+
+validate_config() {  # $1 = config file; exits non-zero with reasons on stderr
+  awk -v deny="$DENY" -v fileopts="$FILEOPTS" '
+    BEGIN { n=split(deny,d," "); for(i=1;i<=n;i++) D[d[i]]=1; n=split(fileopts,f," "); for(i=1;i<=n;i++) F[f[i]]=1 }
+    { line=$0; gsub(/^[ \t\r]+|[ \t\r]+$/,"",line) }
+    line ~ /^<[A-Za-z0-9-]+>$/ { inl=1; next }
+    line ~ /^<\/[A-Za-z0-9-]+>$/ { inl=0; next }
+    inl { next }
+    line=="" || line ~ /^[#;]/ { next }
+    { split(line,t,/[ \t]+/); key=t[1]; sub(/^--/,"",key)
+      if (key in D) { printf "option not allowed: %s\n", key > "/dev/stderr"; bad=1 }
+      if ((key in F) && t[2]!="") { p=t[2]; gsub(/^["\047]|["\047]$/,"",p)
+        if (p ~ /^\// || p ~ /(^|\/)\.\.(\/|$)/ || p ~ /^~/) { printf "path outside config folder for %s: %s\n", key, p > "/dev/stderr"; bad=1 } } }
+    END { exit bad }' "$1"
+}
+
+check_secure_dir() {  # $1 = dir; must be root-owned, no symlinks, nothing writable by others
+  local d="$1"
+  [ -d "$d" ] && [ ! -L "$d" ] || die "config not found"
+  [ "$(stat -f %u "$d")" = "0" ] || die "config folder not root-owned"
+  [ -f "$d/config.ovpn" ] && [ ! -L "$d/config.ovpn" ] || die "config.ovpn missing"
+  [ -z "$(find "$d" -type l -print -quit)" ] || die "symlink in config folder"
+  [ -z "$(find "$d" \( -perm -020 -o -perm -002 \) -print -quit)" ] || die "config folder is group/world-writable"
+  validate_config "$d/config.ovpn" || die "config no longer passes validation"
+}
+
+snapshot_openvpn() {
+  local src="" c
+  for c in "${OPENVPN_CANDIDATES[@]}"; do if [ -x "$c" ]; then src=$(/bin/realpath "$c"); break; fi; done
+  [ -n "$src" ] || die "openvpn not found — run: brew install openvpn"
+  local stage="${BASE:?}/.openvpn.new"
+  rm -rf "${stage:?}"; mkdir -p "$stage/bin" "$stage/lib" "$stage/libexec"
+  cp "$src" "$stage/bin/openvpn"
+  local lx; lx="$(dirname "$(dirname "$src")")/libexec/openvpn"
+  if [ -d "$lx" ]; then cp -R "$lx/." "$stage/libexec/"; fi
+  local queue=("$stage/bin/openvpn") f dep name real rel
+  while [ ${#queue[@]} -gt 0 ]; do
+    f="${queue[0]}"; queue=("${queue[@]:1}")
+    if [[ "$f" == "$stage/bin/"* ]]; then rel="@loader_path/../lib"; else rel="@loader_path"; fi
+    while IFS= read -r dep; do
+      case "$dep" in /usr/lib/*|/System/*) continue;; esac
+      name=$(basename "$dep")
+      if [ "$(basename "$f")" = "$name" ]; then continue; fi
+      if [ ! -e "$stage/lib/$name" ]; then
+        real=$(/bin/realpath "$dep") || die "missing dependency $dep"
+        cp "$real" "$stage/lib/$name"; chmod u+w "$stage/lib/$name"
+        install_name_tool -id "@loader_path/$name" "$stage/lib/$name"
+        queue+=("$stage/lib/$name")
+      fi
+      install_name_tool -change "$dep" "$rel/$name" "$f"
+    done < <(otool -L "$f" | tail -n +2 | awk '{print $1}')
+  done
+  local x
+  for x in "$stage/bin/openvpn" "$stage/lib/"*.dylib; do codesign --force -s - "$x" >/dev/null 2>&1; done
+  "$stage/bin/openvpn" --version >/dev/null 2>&1 || die "snapshot of openvpn does not run"
+  chown -R root:wheel "$stage"; chmod -R go-w "$stage"
+  rm -rf "${BASE:?}/openvpn"; mv "$stage" "${BASE:?}/openvpn"
+}
+
+# Root: copy a config folder into the protected store after validating it.
+do_secure() {  # do_secure <uid> <slug> <srcdir> <hash>
+  local uid="$1" slug="$2" src="$3" hash="$4" user stage count=0 total=0 rel
+  need_root
+  valid_uid "$uid" || die "bad uid"
+  valid_slug "$slug" || die "bad name"
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || die "bad hash"
+  user=$(id -un "$uid")
+  [ -d "$BASE/$uid/configs" ] || die "helper not installed for this user"
+  { [ -d "$src" ] && [ ! -L "$src" ]; } || die "source folder missing"
+  stage=$(mktemp -d "$BASE/$uid/.stage.XXXXXX")
+  # Files are read AS THE USER, so nothing the user cannot read can be pulled in; find -type f skips symlinks.
+  while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
+    case "$rel" in /*|..|../*|*/../*|*/..|-*) rm -rf "${stage:?}"; die "unsafe path: $rel";; esac
+    count=$((count+1)); if [ "$count" -gt 200 ]; then rm -rf "${stage:?}"; die "too many files"; fi
+    mkdir -p "$stage/$(dirname "$rel")"
+    sudo -u "$user" /bin/cat -- "$src/$rel" > "$stage/$rel"
+    total=$((total + $(stat -f %z "$stage/$rel")))
+    if [ "$total" -gt 8388608 ]; then rm -rf "${stage:?}"; die "config folder too large"; fi
+  done < <(sudo -u "$user" /bin/sh -c 'cd "$1" && /usr/bin/find . -type f -print0' sh "$src")
+  [ -f "$stage/config.ovpn" ] || { rm -rf "${stage:?}"; die "config.ovpn missing"; }
+  validate_config "$stage/config.ovpn" || { rm -rf "${stage:?}"; die "config rejected (see reasons above)"; }
+  printf '%s' "$hash" > "$stage/.burrow-source-hash"
+  chown -R root:wheel "$stage"; find "$stage" -type d -exec chmod 700 {} +; find "$stage" -type f -exec chmod 600 {} +
+  rm -rf "${BASE:?}/${uid:?}/configs/${slug:?}"; mv "$stage" "$BASE/$uid/configs/$slug"
+  echo "secured $slug"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  version) echo "$HELPER_VERSION" ;;
+
+  check)     # unprivileged dry run: check <config.ovpn> (exit 0 = would be accepted)
+    [ -f "${1:-}" ] || die "usage: check <config.ovpn>"
+    validate_config "$1" ;;
+
+  install)   # root, from the app bundle: install <username>
+    need_root
+    user="${1:-}"; [[ "$user" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "bad user name"
+    uid=$(id -u "$user"); valid_uid "$uid" || die "bad uid"
+    grep -qE '^[#@]includedir[[:space:]]+/(private/)?etc/sudoers\.d' /etc/sudoers || die "/etc/sudoers does not include sudoers.d"
+    mkdir -p /Library/PrivilegedHelperTools "$BASE"; chown root:wheel "$BASE"; chmod 755 "$BASE"
+    snapshot_openvpn
+    if [ -f "$BASE/openvpn/libexec/dns-updown" ]; then install -o root -g wheel -m 0755 "$BASE/openvpn/libexec/dns-updown" "$DNS_UPDOWN"; fi
+    mkdir -p "$BASE/$uid/configs"; chown -R root:wheel "$BASE/$uid"; chmod 700 "$BASE/$uid" "$BASE/$uid/configs"
+    install -o root -g wheel -m 0755 "$0" "$HELPER"
+    tmp=$(mktemp)
+    printf '%s ALL=(root) NOPASSWD: %s start *, %s stop, %s list, %s secure-self *\n' \
+      "$user" "$HELPER" "$HELPER" "$HELPER" "$HELPER" > "$tmp"
+    visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers rule failed validation; nothing installed"; }
+    install -o root -g wheel -m 0440 "$tmp" "/etc/sudoers.d/burrow_$uid"; rm -f "$tmp"
+    echo "installed for $user"
+    ;;
+
+  secure)    # root (install-time admin prompt): secure <uid> <slug> <srcdir> <hash>
+    do_secure "${1:-}" "${2:-}" "${3:-}" "${4:-}"
+    ;;
+
+  secure-self) # sudo, no password: secure-self <folder> <slug> <hash>
+    # The source is ALWAYS the caller's own Burrow config store; full validation still runs.
+    [ "$#" -eq 3 ] || die "usage: secure-self <folder> <slug> <hash>"
+    uid=$(caller_uid); name="$1"
+    { [ -n "$name" ] && [[ "$name" != */* ]] && [[ "$name" != .* ]]; } || die "bad folder name"
+    user=$(id -un "$uid")
+    home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
+    [ -d "$home" ] || die "no home directory"
+    do_secure "$uid" "$2" "$home/Library/Application Support/Burrow/configs/$name" "$3"
+    ;;
+
+  list)      # sudo: prints "<slug>\t<source hash>" for the caller's secured configs
+    uid=$(caller_uid)
+    for d in "$BASE/$uid/configs/"*/; do
+      [ -f "${d}.burrow-source-hash" ] || continue
+      printf '%s\t%s\n' "$(basename "$d")" "$(cat "${d}.burrow-source-hash")"
+    done
+    ;;
+
+  start)     # sudo: start <slug> <port>; prints the management password on success
+    uid=$(caller_uid); slug="${1:-}"; port="${2:-}"
+    [ "$#" -eq 2 ] || die "unexpected arguments"
+    valid_slug "$slug" || die "bad name"
+    { [[ "$port" =~ ^[0-9]{4,5}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ]; } || die "bad port"
+    dir="$BASE/$uid/configs/$slug"; check_secure_dir "$dir"
+    run="$BASE/$uid"; pidf="$run/openvpn.pid"; pwf="$run/mgmt.pw"; logf="$run/openvpn.log"
+    if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; then die "a tunnel is already running"; fi
+    pw=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | xxd -p -c 64)
+    rm -f "$pidf" "$pwf" "$logf"; printf '%s' "$pw" > "$pwf"; : > "$logf"; chmod 644 "$logf"
+    ovpn=$(find_openvpn); [ -x "$DNS_UPDOWN" ] || die "dns script missing; reinstall the helper"
+    out=$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin OPENSSL_CONF=/dev/null "$ovpn" \
+        --cd "$dir" --config config.ovpn --script-security 2 \
+        --dns-updown "$DNS_UPDOWN" \
+        --daemon --writepid "$pidf" --log "$logf" \
+        --management 127.0.0.1 "$port" "$pwf" --management-hold --management-query-passwords \
+        2>&1 </dev/null) || die "openvpn failed to start: $out"
+    echo "$pw"
+    ;;
+
+  stop)      # sudo: kill the caller's openvpn (fallback when management is unreachable)
+    uid=$(caller_uid); pidf="$BASE/$uid/openvpn.pid"
+    [ -f "$pidf" ] || exit 0
+    pid=$(cat "$pidf"); [[ "$pid" =~ ^[0-9]+$ ]] || die "bad pid file"
+    comm=$(ps -p "$pid" -o comm= 2>/dev/null || true)
+    [[ "$comm" == */openvpn ]] || exit 0
+    kill "$pid"
+    ;;
+
+  uninstall) # root via admin prompt: uninstall <uid>
+    need_root; uid="${1:-}"; valid_uid "$uid" || die "bad uid"
+    if [ -f "$BASE/$uid/openvpn.pid" ]; then
+      pid=$(cat "$BASE/$uid/openvpn.pid"); comm=$(ps -p "$pid" -o comm= 2>/dev/null || true)
+      if [[ "$comm" == */openvpn ]]; then kill "$pid" || true; fi
+    fi
+    rm -f "/etc/sudoers.d/burrow_${uid:?}"; rm -rf "${BASE:?}/${uid:?}"
+    if ! ls /etc/sudoers.d/burrow_* >/dev/null 2>&1; then rm -rf "${BASE:?}/openvpn" "${HELPER:?}" "${DNS_UPDOWN:?}"; rmdir "$BASE" 2>/dev/null || true; fi
+    echo "uninstalled"
+    ;;
+
+  *) die "usage: burrow-helper {version|check|install|secure|secure-self|list|start|stop|uninstall}" ;;
+esac

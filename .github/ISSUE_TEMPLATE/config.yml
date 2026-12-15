@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Buy a commercial license
+    url: https://github.com/github-deewhy/burrow/blob/main/COMMERCIAL.md
+    about: $25 per seat per year, 5-seat minimum

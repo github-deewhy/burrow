@@ -1,0 +1,6 @@
+.build/
+Burrow.app/
+Resources/icon-preview.png
+.DS_Store
+Icon?
+dist/

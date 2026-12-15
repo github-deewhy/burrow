@@ -1,0 +1,38 @@
+name: Licensing request
+description: Questions about commercial licensing, seats or invoices
+title: "[Licensing] "
+labels: ["licensing"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Burrow is free for individuals; business use needs a commercial license ($25 per seat per year, 5-seat minimum). See [COMMERCIAL.md](../blob/main/COMMERCIAL.md).
+        This issue is public. Do not post personal or payment details.
+  - type: input
+    id: company
+    attributes:
+      label: Organization
+    validations:
+      required: true
+  - type: input
+    id: seats
+    attributes:
+      label: Approximate number of seats
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - Pricing or seat count
+        - Invoice or purchase order
+        - Evaluation
+        - Custom terms
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+    validations:
+      required: true
