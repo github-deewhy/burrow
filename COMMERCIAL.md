@@ -16,7 +16,7 @@ You need a commercial license if you use Burrow for a business or any for-profit
 | **Minimum** | 5 seats ($125 per year) |
 | **Seat** | One person using Burrow for business purposes |
 
-**[Buy a commercial license](STRIPE_PAYMENT_LINK_HERE)** (secure checkout by Stripe; VAT handled at checkout where applicable).
+**[Buy a commercial license](https://buy.stripe.com/28E7sL0ho1Cj7qIcfCdEs00)** (secure checkout by Stripe; VAT handled at checkout where applicable).
 
 A paid license covers business use of Burrow for as long as the subscription is active. Updates released during the term are included.
 
