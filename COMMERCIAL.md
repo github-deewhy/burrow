@@ -23,5 +23,4 @@ A paid license covers business use of Burrow for as long as the subscription is 
 ## Questions
 
 For anything else (invoices, evaluation, custom terms, seat counts) open a
-[licensing request](https://github.com/github-deewhy/burrow/issues/new?template=licensing.yml)
-or start a [Discussion](https://github.com/github-deewhy/burrow/discussions).
+[licensing request](https://github.com/github-deewhy/burrow/issues/new?template=licensing.yml).
